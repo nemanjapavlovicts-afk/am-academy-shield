@@ -21,6 +21,7 @@
   button, button * { cursor: pointer !important; }
   body.is-cover { background: #000; }
   body.is-cover .box { max-width: 760px; }
+  .warn-line { display: inline-block; margin-top: 14px; font-size: 15px; font-weight: 600; color: #c0766a; }
   .ver { position: fixed; right: 10px; bottom: 6px; font-size: 11px; color: #3a3d42; }
 </style>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
@@ -32,7 +33,7 @@
   <p id="msg">While the test is running, your other monitors are turned black. Click the button, then click <b>Allow</b> when Chrome asks about <b>“Manage windows on all your displays”</b>.</p>
   <button id="go">Allow access to my monitors</button>
 </div>
-<div class="ver">v3</div>
+<div class="ver">v5</div>
 <script>
 (function () {
   'use strict';
@@ -43,7 +44,7 @@
    * It tells the test page every second that the monitors are still covered.
    * Closing or moving a cover, leaving full screen or plugging in a monitor is reported
    * and counts as leaving the test. */
-  const COVER_TEXT = 'While the test is running, this monitor is disabled.';
+  const COVER_TEXT = 'While the test is running, this monitor is disabled.<br><span class="warn-line">Don’t close this black screen or leave full screen. If you do, you have 15 seconds to cover it again, or your test is submitted.</span>';
   const mode = location.hash.indexOf('cover') !== -1 ? 'cover' : 'main';
   const $ = id => document.getElementById(id);
 
@@ -60,6 +61,21 @@
     $('msg').innerHTML = html;
     $('go').hidden = !button;
     if (button) $('go').textContent = button;
+  }
+
+  /* ---------- "Open in Microsoft Edge" (from Firefox or Safari on Windows) ----------
+   * The test page can't start another app itself (it runs in a locked frame), so it sends people here. */
+  const edge = new URLSearchParams(location.search).get('edge') || '';
+  if (edge) {
+    const ok = /^https:\/\/script\.google\.com\//.test(edge); // only ever the AM Academy app
+    const go = () => { if (ok) location.href = 'microsoft-edge:' + edge; };
+    show('', 'Open the test in Microsoft Edge', ok
+      ? 'Click the button. When your browser asks to open <b>Microsoft Edge</b>, click <b>Open link</b> (or <b>Open</b>). The test then opens in Edge, and you can close this tab.'
+      : '<span class="bad">This link is not valid.</span>', ok ? 'Open in Microsoft Edge' : '');
+    $('go').addEventListener('click', go);
+    if (ok) setTimeout(go, 300); // most browsers ask at once; the button is there if they don't
+    if (ok) $('msg').insertAdjacentHTML('afterend', '<p style="margin-top:16px;font-size:13px">If nothing happens, open Microsoft Edge yourself and paste this link:<br><span style="user-select:all;word-break:break-all;color:#e8eaed">' + edge.replace(/</g, '&lt;') + '</span></p>');
+    return;
   }
 
   /* ---------- an extra monitor: a black window opened by the main helper ---------- */
@@ -177,8 +193,9 @@
       return;
     }
     setState('ready');
-    show('', '', '<span class="cover">' + COVER_TEXT + '</span><br><br><span class="ok">Done. Go back to your test.</span>', '');
+    show('', '', '<span class="cover">' + COVER_TEXT + '</span>' + (started ? '' : '<br><br><span class="ok">Done. Go back to your test.</span>'), '');
   }
+  let started = false; // the test page says the questions are showing: no more "go back" line
 
   function broken(why) {
     if (closing) return;
@@ -213,6 +230,7 @@
   window.addEventListener('message', e => {
     if (!e.data || e.data.ama !== 'shield') return;
     if (e.data.cmd === 'close') closeAll();
+    if (e.data.cmd === 'started') { started = true; if (state === 'ready') next(); }
     if (e.data.cmd === 'cover' && e.origin === location.origin && !closing) { // an extra window went in or out of full screen
       if (state === 'ready') { if (uncovered().length) broken('You left full screen on your other monitor.'); }
       else if (state === 'need-click' && document.fullscreenElement) next();
