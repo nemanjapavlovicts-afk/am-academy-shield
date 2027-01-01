@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>AM Academy · screen check</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0c0e; color: #e8eaed; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display: grid; place-items: center; text-align: center; }
+  .box { max-width: 440px; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 10px; }
+  p { margin: 0 0 14px; color: #b7bcc4; }
+  .ok { color: #55e05a; }
+  .bad { color: #ff7a6b; }
+  button { font: inherit; font-weight: 700; border: 0; border-radius: 10px; padding: 12px 20px; background: #53fc18; color: #0b0c0e; cursor: pointer; }
+  button[hidden] { display: none; }
+  .cover { font-size: 22px; font-weight: 700; color: #6b7079; }
+  body.is-cover { cursor: none; background: #000; }
+  body.is-cover .box { max-width: 720px; }
+</style>
+</head>
+<body>
+<div class="box" id="box">
+  <h1>Screen check</h1>
+  <p id="msg">While the test is running, your other monitors are covered. Click the button and allow <b>“Manage windows on all your displays”</b>.</p>
+  <button id="go">Cover my other screens</button>
+</div>
+<script>
+(function () {
+  'use strict';
+  /* AM Academy test helper.
+   * The test page opens this window when a test starts. It covers every other monitor:
+   * this window goes full screen on one of them, and one more window is opened per extra monitor.
+   * It tells the test page every second that the screens are still covered.
+   * Closing a cover, leaving full screen or plugging in a monitor is reported and counts as leaving the test. */
+  const COVER_TEXT = 'While the test is running, this monitor is disabled.';
+  const mode = location.hash.indexOf('cover') !== -1 ? 'cover' : 'main';
+  const $ = id => document.getElementById(id);
+
+  function send(s, extra) {
+    const m = Object.assign({ ama: 'shield', s: s }, extra || {});
+    try { if (window.opener && !window.opener.closed) window.opener.postMessage(m, '*'); } catch (e) { /* the test page is gone */ }
+  }
+
+  /* ---------- extra monitors: a black window opened by the main helper ---------- */
+  if (mode === 'cover') {
+    document.body.classList.add('is-cover');
+    $('box').innerHTML = '<div class="cover">' + COVER_TEXT + '</div>';
+    // full screen needs a click in this window; the window already fills the monitor
+    document.addEventListener('click', () => { try { document.documentElement.requestFullscreen().catch(() => {}); } catch (e) {} });
+    setInterval(() => { if (!window.opener || window.opener.closed) window.close(); }, 1000);
+    window.addEventListener('message', e => { if (e.data && e.data.ama === 'shield' && e.data.cmd === 'close') window.close(); });
+    return;
+  }
+
+  /* ---------- main helper ---------- */
+  let sd = null;          // ScreenDetails
+  let covers = [];        // { screen, win }
+  let state = 'start';    // start | need-click | ready | broken | denied | unsupported
+  let total = 0;
+  let closing = false;
+
+  function show(html, button) {
+    $('msg').innerHTML = html;
+    $('go').hidden = !button;
+    if (button) $('go').textContent = button;
+  }
+
+  function setState(s, extra) {
+    state = s;
+    send(s, Object.assign({ total: total, covered: covers.filter(c => c.win && !c.win.closed).length + (document.fullscreenElement ? 1 : 0) }, extra || {}));
+  }
+
+  function others() {
+    const cur = sd.currentScreen;
+    return sd.screens.filter(s => s !== cur);
+  }
+
+  function openCover(s) {
+    const f = 'popup,left=' + s.availLeft + ',top=' + s.availTop + ',width=' + s.availWidth + ',height=' + s.availHeight;
+    const w = window.open(location.pathname + location.search + '#cover', '', f);
+    if (w) covers.push({ screen: s, win: w });
+    return !!w;
+  }
+
+  async function cover() {
+    if (!('getScreenDetails' in window)) {
+      setState('unsupported');
+      show('<span class="bad">This browser can’t cover other monitors.</span> Open the test in <b>Google Chrome</b> or <b>Microsoft Edge</b>.', '');
+      return;
+    }
+    try {
+      sd = await window.getScreenDetails();
+    } catch (e) {
+      setState('denied');
+      show('<span class="bad">Access to your displays was blocked.</span> Click the icon in the address bar, allow <b>“Manage windows”</b>, then try again.', 'Try again');
+      return;
+    }
+    if (!sd.__watch) {
+      sd.__watch = true;
+      sd.addEventListener('screenschange', () => {
+        if (closing) return;
+        total = sd.screens.length;
+        if (state === 'ready' && uncovered().length) broken('A monitor was added. Cover it to carry on.');
+      });
+    }
+    total = sd.screens.length;
+    const rest = others();
+    if (!rest.length) {
+      // one monitor: nothing to cover; stay open (small) to notice a monitor being plugged in
+      setState('ready', { single: true });
+      show('<span class="ok">You have one monitor. All good.</span> Go back to your test and keep this window open until you submit.', '');
+      return;
+    }
+    // this window covers the first extra monitor; the same click may also open one more window
+    const first = rest[0];
+    const fs = document.fullscreenElement ? Promise.resolve() : document.documentElement.requestFullscreen({ screen: first });
+    const need = rest.slice(1).filter(s => !covers.some(c => c.screen === s && c.win && !c.win.closed));
+    if (need.length) openCover(need[0]);
+    try { await fs; } catch (e) {
+      setState('need-click');
+      show('Almost there. Click once more to cover your other monitor.', 'Cover my other screens');
+      return;
+    }
+    document.body.classList.add('is-cover');
+    if (uncovered().length) {
+      setState('need-click');
+      show('<span class="cover">' + COVER_TEXT + '</span><br><br>You have one more monitor. Click to cover it.', 'Cover the next monitor');
+      return;
+    }
+    setState('ready');
+    show('<span class="cover">' + COVER_TEXT + '</span>', '');
+  }
+
+  function uncovered() {
+    if (!sd) return [];
+    return others().filter((s, i) => i === 0 ? !document.fullscreenElement : !covers.some(c => c.screen === s && c.win && !c.win.closed));
+  }
+
+  function broken(why) {
+    if (closing) return;
+    document.body.classList.remove('is-cover');
+    setState('broken', { why: why });
+    show('<span class="bad">' + why + '</span><br>Your test page is counting down. Cover your screens again, then go back to the test.', 'Cover my other screens');
+  }
+
+  $('go').addEventListener('click', () => { cover(); });
+
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && state === 'ready' && total > 1) broken('You left full screen on your other monitor.');
+  });
+
+  // tell the test page we are still here; notice closed covers and a closed test page
+  setInterval(() => {
+    if (closing) return;
+    if (!window.opener || window.opener.closed) { closeAll(); return; }
+    if (state === 'ready' && total > 1 && covers.some(c => c.win && c.win.closed)) broken('A black cover window was closed.');
+    send('alive', { ok: state === 'ready', total: total });
+  }, 1000);
+
+  function closeAll() {
+    closing = true;
+    covers.forEach(c => { try { c.win && c.win.close(); } catch (e) {} });
+    try { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); } catch (e) {}
+    window.close();
+  }
+
+  window.addEventListener('message', e => {
+    if (e.data && e.data.ama === 'shield' && e.data.cmd === 'close') closeAll();
+  });
+  window.addEventListener('pagehide', () => { if (!closing) send('closed'); covers.forEach(c => { try { c.win && c.win.close(); } catch (e) {} }); });
+
+  // if access was already granted before, the first click does everything at once
+  send('opened');
+  if (navigator.permissions && navigator.permissions.query) {
+    navigator.permissions.query({ name: 'window-management' }).then(p => {
+      if (p.state === 'granted') show('Click the button to cover your other monitors.', 'Cover my other screens');
+    }).catch(() => {});
+  }
+})();
+</script>
+</body>
+</html>
